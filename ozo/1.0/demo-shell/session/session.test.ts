@@ -184,6 +184,21 @@ describe('session graph schema + real sends/buses', () => {
     graph.dispose();
   });
 
+  test('ensureMasterOut re-asserts limiter → destination after disconnect', () => {
+    const fake = new FakeContext();
+    patchDelay(fake);
+    const graph = new SessionMixGraph(fake as unknown as AudioContext);
+    const lim = graph.master.limiter as unknown as {
+      connected: unknown[];
+      disconnect: () => void;
+    };
+    lim.disconnect();
+    expect(lim.connected).not.toContain(fake.destination);
+    graph.ensureMasterOut();
+    expect(lim.connected).toContain(fake.destination);
+    graph.dispose();
+  });
+
   test('source headroom scales faders with strip count', () => {
     expect(sourceHeadroomGain(1)).toBe(1);
     expect(sourceHeadroomGain(4)).toBe(1);
