@@ -55,7 +55,11 @@ export function SessionPerfOverlay({ session }: { session: LiveSession }) {
     );
     monRef.current = mon;
     mon.start();
-    const id = window.setInterval(() => setLive(mon.latest), 250);
+    const id = window.setInterval(() => {
+      const latest = mon.latest;
+      setLive(latest);
+      if (latest) session.bufferAdapt.onSample(latest);
+    }, 250);
     const unsub = session.onBufferSizeChange((size) => {
       mon.setBufferSize(size);
     });
@@ -97,6 +101,9 @@ export function SessionPerfOverlay({ session }: { session: LiveSession }) {
     });
   };
 
+  const [adapt, setAdapt] = useState(session.bufferAdapt.status);
+  useEffect(() => session.bufferAdapt.onStatus(setAdapt), [session]);
+
   const row = live;
   const preferred = row?.bufferSize ?? session.bufferSize;
   const spSize = row?.spBufferSize ?? session.spBufferSize;
@@ -106,6 +113,15 @@ export function SessionPerfOverlay({ session }: { session: LiveSession }) {
   const outMs = row?.outputLatencyMs;
   const overallMs =
     baseMs != null && outMs != null ? Math.round((baseMs + outMs) * 10) / 10 : null;
+  const adaptLabel = !adapt.enabled
+    ? 'off'
+    : adapt.lastReason === 'xrun' || adapt.lastReason === 'load-high'
+      ? `↑ ${adapt.lastReason}`
+      : adapt.lastReason === 'stable-down'
+        ? '↓ stable'
+        : adapt.lastReason === 'cooldown'
+          ? 'cooldown'
+          : 'auto';
 
   return (
     <aside
@@ -165,6 +181,8 @@ export function SessionPerfOverlay({ session }: { session: LiveSession }) {
             <dd title="Preferred Ableton-ish size · quantum ms">
               {preferred} · {bufMs} ms
             </dd>
+            <dt>adapt</dt>
+            <dd title="Auto steps one size: up on xrun/load, down when stable">{adaptLabel}</dd>
             <dt>SP</dt>
             <dd title="Effective ScriptProcessor size (Chrome min 256)">
               {spSize} · {spMs} ms
@@ -195,7 +213,7 @@ export function SessionPerfOverlay({ session }: { session: LiveSession }) {
           </dl>
           <p className="sv-perf-note">
             Chrome Web Audio can&apos;t set the CoreAudio device buffer like Ableton (500R8 · 128 ·
-            ~9 ms). * = preferred 128 clamped to SP 256.
+            ~9 ms). Auto steps 128…4096. * = preferred 128 clamped to SP 256.
           </p>
         </>
       )}

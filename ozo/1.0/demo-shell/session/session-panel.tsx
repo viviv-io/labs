@@ -103,6 +103,12 @@ export function SessionPanel() {
     };
   }, [session]);
 
+  // Keep transport buffer select in sync when auto-adapt steps size.
+  useEffect(() => {
+    if (!session) return;
+    return session.onBufferSizeChange(() => refresh());
+  }, [session]);
+
   useEffect(() => {
     if (!session) return;
     const id = window.setInterval(() => {
@@ -193,10 +199,11 @@ export function SessionPanel() {
           </label>
           <label
             title={
-              'Ableton-ish callback buffer (128/256/512/1024). ' +
+              'Ableton-ish callback buffer (128…4096). ' +
               'Chrome Web Audio cannot set the CoreAudio device buffer like Live ' +
               '(500R8 · 48k · 128 ≈ 9 ms overall). 128 clamps ScriptProcessor to 256. ' +
-              'latencyHint applies on Session boot; SP quanta retarget live.'
+              'Auto steps one size up on xrun/load, down when stable. ' +
+              'Manual pick turns auto off. latencyHint applies on Session boot.'
             }
           >
             buffer
@@ -220,6 +227,20 @@ export function SessionPanel() {
                 );
               })}
             </select>
+          </label>
+          <label
+            className="sv-buffer-auto"
+            title="Auto-adapt: raise on xrun/load, lower after sustained calm (one step at a time)"
+          >
+            <input
+              type="checkbox"
+              checked={session.bufferAdapt.isEnabled()}
+              onChange={(e) => {
+                session.bufferAdapt.setEnabled(e.target.checked);
+                refresh();
+              }}
+            />
+            auto
           </label>
           <button
             type="button"

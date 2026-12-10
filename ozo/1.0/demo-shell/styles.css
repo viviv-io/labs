@@ -375,6 +375,15 @@ button.learn-clear {
   padding: 0.15rem 0.3rem;
   min-width: 8.5rem;
 }
+.sv-transport label.sv-buffer-auto {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+.sv-transport label.sv-buffer-auto input {
+  margin: 0;
+}
 .sv-transport input[type="number"] {
   width: 4rem; background: #0e0e12; border: 1px solid var(--sv-line); color: inherit; padding: 0.2rem;
 }

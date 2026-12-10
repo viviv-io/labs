@@ -19,6 +19,7 @@ import {
   spBufferForNode,
   type DemoShellSpBuffer,
 } from '../script-processor-buffer';
+import { SessionBufferAdapter } from './buffer-adapt';
 import { SessionMixGraph, type BusId, type ReturnId, type SendAcceptorId } from './graph';
 import { SessionLauncher, type LaunchState } from './launcher';
 import {
@@ -47,10 +48,12 @@ export interface LiveSession {
   launcher: SessionLauncher;
   sources: SessionSourceRuntime[];
   tracks: SessionTrackDef[];
-  /** Preferred Ableton-ish buffer (128/256/512/1024). */
+  /** Preferred Ableton-ish buffer (128…4096). */
   bufferSize: DemoShellSpBuffer;
   /** Effective ScriptProcessor size (128 → 256 in Chrome). */
   spBufferSize: number;
+  /** Smooth auto-adapt (up on xrun/load, down when stable). */
+  bufferAdapt: SessionBufferAdapter;
   resume(): Promise<void>;
   addRandomTracks(count: number): Promise<SessionTrackDef[]>;
   clearAllTracks(): void;
@@ -223,6 +226,39 @@ export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<L
 
   const bufferListeners = new Set<(size: DemoShellSpBuffer) => void>();
 
+  const applyBufferSize = async (size: number) => {
+    const next = normalizeSpBuffer(size);
+    if (next === bufferSize) return;
+    bufferSize = next;
+    spSize = spBufferForNode(next);
+    saveSpBuffer(next);
+    pipe.startAudioDrain(ctx, spSize);
+    for (const s of sources) {
+      if (!s.def.insert) continue;
+      try {
+        s.insert?.stop();
+      } catch {
+        /* */
+      }
+      const attached = await attachInsert(ctx, s.engine, s.def.insert, next);
+      if (attached) {
+        s.insert = attached.insert;
+        s.effectDef = attached.effectDef;
+        s.insertValues = attached.values;
+      } else {
+        s.insert = null;
+        s.effectDef = null;
+        s.insertValues = {};
+      }
+    }
+    for (const fn of bufferListeners) fn(next);
+  };
+
+  const bufferAdapt = new SessionBufferAdapter(
+    () => bufferSize,
+    (n) => applyBufferSize(n),
+  );
+
   const session: LiveSession = {
     ctx,
     graph,
@@ -230,6 +266,7 @@ export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<L
     launcher,
     sources,
     tracks,
+    bufferAdapt,
     get bufferSize() {
       return bufferSize;
     },
@@ -301,31 +338,9 @@ export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<L
       }
     },
     async setBufferSize(size: number) {
-      const next = normalizeSpBuffer(size);
-      if (next === bufferSize) return;
-      bufferSize = next;
-      spSize = spBufferForNode(next);
-      saveSpBuffer(next);
-      pipe.startAudioDrain(ctx, spSize);
-      for (const s of sources) {
-        if (!s.def.insert) continue;
-        try {
-          s.insert?.stop();
-        } catch {
-          /* */
-        }
-        const attached = await attachInsert(ctx, s.engine, s.def.insert, next);
-        if (attached) {
-          s.insert = attached.insert;
-          s.effectDef = attached.effectDef;
-          s.insertValues = attached.values;
-        } else {
-          s.insert = null;
-          s.effectDef = null;
-          s.insertValues = {};
-        }
-      }
-      for (const fn of bufferListeners) fn(next);
+      // Manual pick pauses auto so the choice sticks until re-enabled.
+      if (bufferAdapt.isEnabled()) bufferAdapt.setEnabled(false);
+      await applyBufferSize(size);
     },
     onBufferSizeChange(fn) {
       bufferListeners.add(fn);
