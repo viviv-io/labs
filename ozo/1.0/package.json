@@ -13,6 +13,7 @@
     "tauri:build": "tauri build --config demo-shell/src-tauri/tauri.conf.json"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2",
     "maia-ui": "link:../../../maia-ui",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

@@ -135,6 +135,7 @@ export class SessionLauncher {
     for (const t of this.tracks()) {
       if (t.slots[sceneIndex]) this.launchClip(t.sourceId, sceneIndex);
     }
+    this.songScene = sceneIndex;
     this.emit();
   }
 

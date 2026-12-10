@@ -23,6 +23,8 @@ import {
 } from '../script-processor-buffer';
 import { SessionPerfOverlay } from './perf-overlay';
 import { PianoRoll } from './piano-roll';
+import { startSessionApiBridge } from './api-bridge';
+import { bindSession, unbindSession } from './controller';
 import { createLiveSession, type LiveSession } from './session';
 import { SCENE_COUNT, type SessionTrackDef } from './tracks';
 
@@ -59,6 +61,7 @@ export function SessionPanel() {
   useEffect(() => {
     let cancelled = false;
     let live: LiveSession | null = null;
+    let stopBridge = () => {};
     void (async () => {
       try {
         const s = await createLiveSession();
@@ -68,6 +71,8 @@ export function SessionPanel() {
         }
         live = s;
         s.launcher.onChange = setLaunch;
+        bindSession(s);
+        stopBridge = await startSessionApiBridge();
         setSession(s);
         setSelectedTrack(s.tracks[0]?.sourceId ?? null);
         setSelectedClip(s.tracks[0]?.slots.find((c) => c) ?? null);
@@ -84,6 +89,8 @@ export function SessionPanel() {
     });
     return () => {
       cancelled = true;
+      stopBridge();
+      if (live) unbindSession(live);
       live?.dispose();
     };
   }, []);
