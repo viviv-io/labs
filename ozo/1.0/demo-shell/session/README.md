@@ -27,7 +27,7 @@ See `architecture/pipeline.md`. Product channel/group/aux → source/bus/return.
 ## Essentials
 
 - +10 / +100 random tracks / clear all strips
-- **100 ≤15 song**: clear → 100 tracks with one clip each, round-robin across 8 scenes so ≤15 play at once; **▶ song** advances scenes exclusively (whole arrangement)
+- **20 ≤15 song** (native): clear → 20 strips, uneven clips across **5** scenes (some strips empty; fills 14/5/11/2/9 ≤15); **▶ song** exclusive advance **0…4** sequentially
 - Clip + scene launch (multi)
 - Meters on strips / buses / returns / master
 - Soft master-bus DynamicsCompressor before destination (many-track headroom)

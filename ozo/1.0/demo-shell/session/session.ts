@@ -24,9 +24,10 @@ import { SessionMixGraph, type BusId, type ReturnId, type SendAcceptorId } from 
 import { SessionLauncher, type LaunchState } from './launcher';
 import {
   MAX_CONCURRENT_PLAYING,
+  SONG_SCENE_COUNT,
   SONG_TRACK_COUNT,
   makeRandomTracks,
-  makeScatteredTracks,
+  makeScatteredSongTracks,
   seedTracks,
   type SessionTrackDef,
 } from './tracks';
@@ -60,16 +61,16 @@ export interface LiveSession {
   resume(): Promise<void>;
   addRandomTracks(count: number): Promise<SessionTrackDef[]>;
   /**
-   * Add tracks with one clip each, round-robin across scenes so no scene
-   * exceeds `maxConcurrent` (default 15). Does not clear existing strips.
+   * Add uneven scattered strips (does not clear). Prefer buildScatteredSong
+   * for the native 20×5 song.
    */
   addScatteredTracks(
-    count: number,
+    count?: number,
     maxConcurrent?: number,
   ): Promise<SessionTrackDef[]>;
   /**
-   * Clear strips, build `count` (default 100) scattered tracks (≤15/scene),
-   * ready for launcher.playSong().
+   * Clear strips, build native song roster (default 20 tracks × 5 scenes,
+   * uneven clips, ≤15/scene), ready for launcher.playSong().
    */
   buildScatteredSong(
     count?: number,
@@ -303,8 +304,11 @@ export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<L
       }
       return defs;
     },
-    async addScatteredTracks(count, maxConcurrent = MAX_CONCURRENT_PLAYING) {
-      const defs = makeScatteredTracks(count, maxConcurrent);
+    async addScatteredTracks(
+      count = SONG_TRACK_COUNT,
+      maxConcurrent = MAX_CONCURRENT_PLAYING,
+    ) {
+      const defs = makeScatteredSongTracks(count, SONG_SCENE_COUNT, maxConcurrent);
       for (const def of defs) {
         tracks.push(def);
         sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));
@@ -319,10 +323,17 @@ export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<L
       for (const s of [...sources]) disposeTrack(pipe, graph, s);
       sources.length = 0;
       tracks.length = 0;
-      const defs = makeScatteredTracks(count, maxConcurrent);
+      const defs = makeScatteredSongTracks(count, SONG_SCENE_COUNT, maxConcurrent);
       for (const def of defs) {
         tracks.push(def);
         sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));
+      }
+      // Defensive: keep master → destination after heavy strip rebuild
+      // (meters tap pre-limiter; audible out is limiter → destination).
+      try {
+        graph.master.limiter.connect(ctx.destination);
+      } catch {
+        /* already connected */
       }
       return defs;
     },

@@ -6,7 +6,7 @@
 
 import type { MidiPipe } from '../../midi/pipe/pipe';
 import { clipById, type SessionClip } from './clips';
-import { SCENE_COUNT, type SessionTrackDef } from './tracks';
+import { SCENE_COUNT, SONG_SCENE_COUNT, type SessionTrackDef } from './tracks';
 
 export interface LaunchState {
   /** sourceId → active scene index (or -1). */
@@ -22,8 +22,13 @@ export interface LaunchState {
 }
 
 export interface PlaySongOpts {
-  /** Bars to hold each filled scene before advancing (16ths × 4). Default 2. */
+  /** Bars to hold each scene before advancing (16ths × 4). Default 2. */
   barsPerScene?: number;
+  /**
+   * How many leading scene columns to advance (default SONG_SCENE_COUNT=5).
+   * Always sequential 0…n-1 — does not skip empty columns.
+   */
+  sceneCount?: number;
 }
 
 type TrackLookup = () => readonly SessionTrackDef[];
@@ -134,28 +139,18 @@ export class SessionLauncher {
   }
 
   /**
-   * Play the whole Session “song”: exclusive scene advance through every column
-   * that has ≥1 clip. With scattered 100 tracks (≤15/scene), peak concurrent =
-   * max filled column.
+   * Play the whole Session “song”: exclusive advance through scenes 0…sceneCount-1
+   * in order (default 5). Empty columns still hold for barsPerScene so the song
+   * always walks all five. Peak concurrent = max filled column (≤15 when scattered).
    */
   playSong(opts?: PlaySongOpts): void {
     this.clearSongTimer();
     this.songBarsPerScene = Math.max(1, Math.min(16, opts?.barsPerScene ?? 2));
-    const fills = Array.from({ length: SCENE_COUNT }, () => 0);
-    for (const t of this.tracks()) {
-      for (let i = 0; i < SCENE_COUNT; i++) {
-        if (t.slots[i]) fills[i]! += 1;
-      }
-    }
-    this.songScenes = fills
-      .map((n, i) => (n > 0 ? i : -1))
-      .filter((i) => i >= 0);
-    if (this.songScenes.length === 0) {
-      this.songPlaying = false;
-      this.songScene = -1;
-      this.emit();
-      return;
-    }
+    const n = Math.min(
+      SCENE_COUNT,
+      Math.max(1, opts?.sceneCount ?? SONG_SCENE_COUNT),
+    );
+    this.songScenes = Array.from({ length: n }, (_, i) => i);
     this.songPlaying = true;
     this.songCursor = 0;
     this.advanceSongScene();

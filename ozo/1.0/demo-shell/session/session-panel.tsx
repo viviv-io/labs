@@ -196,7 +196,7 @@ export function SessionPanel() {
             onClick={() => {
               void session.resume().then(() => {
                 if (launch.songPlaying) session.launcher.stopAll();
-                else session.launcher.playSong({ barsPerScene: 2 });
+                else session.launcher.playSong({ barsPerScene: 2, sceneCount: 5 });
               });
             }}
           >
@@ -284,19 +284,21 @@ export function SessionPanel() {
           </button>
           <button
             type="button"
-            title="Clear, build 100 tracks with one clip each round-robin across scenes (≤15/scene), then play song"
+            title="Native song: clear → 20 strips, uneven clips across 5 scenes (≤15/scene), ▶ song exclusive 0…4"
             onClick={() => {
               void (async () => {
                 await session.resume();
-                const defs = await session.buildScatteredSong(100, 15);
+                const defs = await session.buildScatteredSong(20, 15);
                 setSelectedTrack(defs[0]?.sourceId ?? null);
                 setSelectedClip(defs[0]?.slots.find((c) => c) ?? null);
                 refresh();
-                session.launcher.playSong({ barsPerScene: 2 });
+                // Re-resume after long boot — browsers can suspend during heavy work.
+                await session.resume();
+                session.launcher.playSong({ barsPerScene: 2, sceneCount: 5 });
               })();
             }}
           >
-            100 ≤15 song
+            20 ≤15 song
           </button>
           <button
             type="button"
