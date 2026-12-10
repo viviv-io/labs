@@ -16,6 +16,11 @@ import {
   type MidiPackFile,
   type MidiPacksResponse,
 } from './midi-packs';
+import {
+  DEMO_SHELL_SP_BUFFERS,
+  spBufferForNode,
+  spBufferMs,
+} from '../script-processor-buffer';
 import { SessionPerfOverlay } from './perf-overlay';
 import { PianoRoll } from './piano-roll';
 import { createLiveSession, type LiveSession } from './session';
@@ -186,6 +191,36 @@ export function SessionPanel() {
               onChange={(e) => session.launcher.setBpm(Number(e.target.value) || 120)}
             />
           </label>
+          <label
+            title={
+              'Ableton-ish callback buffer (128/256/512/1024). ' +
+              'Chrome Web Audio cannot set the CoreAudio device buffer like Live ' +
+              '(500R8 · 48k · 128 ≈ 9 ms overall). 128 clamps ScriptProcessor to 256. ' +
+              'latencyHint applies on Session boot; SP quanta retarget live.'
+            }
+          >
+            buffer
+            <select
+              value={session.bufferSize}
+              onChange={(e) => {
+                void (async () => {
+                  await session.setBufferSize(Number(e.target.value));
+                  refresh();
+                })();
+              }}
+            >
+              {DEMO_SHELL_SP_BUFFERS.map((n) => {
+                const ms = spBufferMs(n, session.ctx.sampleRate);
+                const sp = spBufferForNode(n);
+                const spNote = sp !== n ? ` · SP ${sp}` : '';
+                return (
+                  <option key={n} value={n}>
+                    {n} · {ms} ms{spNote}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
           <button
             type="button"
             onClick={() => {
@@ -211,7 +246,9 @@ export function SessionPanel() {
             clear strips
           </button>
           <span className="hint">
-            {tracks.length} tracks · step {(launch.step % 16) + 1}/16
+            {tracks.length} tracks · step {(launch.step % 16) + 1}/16 · buf{' '}
+            {session.bufferSize}/{session.spBufferSize} ·{' '}
+            {spBufferMs(session.bufferSize, session.ctx.sampleRate)} ms
           </span>
         </div>
       </header>

@@ -10,6 +10,15 @@ import { INSERTS, createEffect, createSynth } from '../registry';
 import { attachWebMidiIngress } from '../../midi/pipe/ingress-web';
 import { MidiPipe } from '../../midi/pipe/pipe';
 import { makeSynthMidiSink, type SynthMidiSink } from '../temp/midi-pipe/sink-synth';
+import {
+  DEMO_SHELL_SP_BUFFER,
+  audioContextLatencyHint,
+  loadSpBuffer,
+  normalizeSpBuffer,
+  saveSpBuffer,
+  spBufferForNode,
+  type DemoShellSpBuffer,
+} from '../script-processor-buffer';
 import { SessionMixGraph, type BusId, type ReturnId, type SendAcceptorId } from './graph';
 import { SessionLauncher, type LaunchState } from './launcher';
 import {
@@ -38,6 +47,10 @@ export interface LiveSession {
   launcher: SessionLauncher;
   sources: SessionSourceRuntime[];
   tracks: SessionTrackDef[];
+  /** Preferred Ableton-ish buffer (128/256/512/1024). */
+  bufferSize: DemoShellSpBuffer;
+  /** Effective ScriptProcessor size (128 → 256 in Chrome). */
+  spBufferSize: number;
   resume(): Promise<void>;
   addRandomTracks(count: number): Promise<SessionTrackDef[]>;
   clearAllTracks(): void;
@@ -46,6 +59,14 @@ export interface LiveSession {
   setSendLevel(sourceId: string, which: 'A' | 'B', level: number): void;
   setSlot(sourceId: string, scene: number, clipId: string | null): void;
   setInsert(sourceId: string, insertId: string | null): Promise<void>;
+  /**
+   * Live-retarget ScriptProcessor quanta (drain + inserts). AudioContext latencyHint
+   * only applies on the next full Session boot — Chrome can't retune the device buffer
+   * like Ableton/CoreAudio.
+   */
+  setBufferSize(size: number): Promise<void>;
+  /** Subscribe to live buffer changes (perf overlay remounts probe). */
+  onBufferSizeChange(fn: (size: DemoShellSpBuffer) => void): () => void;
   dispose(): void;
 }
 
@@ -73,12 +94,13 @@ async function attachInsert(
   ctx: AudioContext,
   engine: SynthEngine,
   insertId: string | undefined,
+  bufferSize: number,
 ): Promise<{ insert: LiveInsert; effectDef: EffectDef; values: Record<string, number> } | null> {
   if (!insertId || !engine.setInsert) return null;
   const choice = INSERTS.find((i) => i.id === insertId);
   if (!choice) return null;
   const def: EffectDef = await createEffect(choice.effectId);
-  const live = makeEffectInsert(ctx, def, choice.mode);
+  const live = makeEffectInsert(ctx, def, choice.mode, bufferSize);
   if (choice.mode !== undefined) live.dsp.setParam('mode', choice.mode);
   engine.setInsert(live);
   const values: Record<string, number> = {};
@@ -92,6 +114,7 @@ async function bootTrack(
   graph: SessionMixGraph,
   pipe: MidiPipe,
   def: SessionTrackDef,
+  bufferSize: number,
 ): Promise<SessionSourceRuntime> {
   graph.addSource(
     def.sourceId,
@@ -117,7 +140,7 @@ async function bootTrack(
   pipe.registerSource(sink);
 
   await applyTrackSound(engine, def);
-  const attached = await attachInsert(ctx, engine, def.insert);
+  const attached = await attachInsert(ctx, engine, def.insert, bufferSize);
   return {
     def,
     engine,
@@ -143,21 +166,52 @@ function disposeTrack(pipe: MidiPipe, graph: SessionMixGraph, s: SessionSourceRu
   graph.removeSource(s.def.sourceId);
 }
 
+export interface CreateLiveSessionOpts {
+  /** Preferred buffer 128/256/512/1024 (Ableton-ish). Default from localStorage / 1024. */
+  bufferSize?: number;
+}
+
 /** Boot the durable session: skeleton buses + seed sources + launcher. */
-export async function createLiveSession(): Promise<LiveSession> {
-  const ctx = new AudioContext({ latencyHint: 'interactive' });
+export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<LiveSession> {
+  let bufferSize: DemoShellSpBuffer = normalizeSpBuffer(
+    opts?.bufferSize ?? (typeof localStorage !== 'undefined' ? loadSpBuffer() : DEMO_SHELL_SP_BUFFER),
+  );
+  saveSpBuffer(bufferSize);
+  let spSize = spBufferForNode(bufferSize);
+
+  // latencyHint as seconds ≈ preferred/sr — Chrome may ignore and pick its own device buffer
+  // (unlike Ableton/CoreAudio · 128). Prefer 48 kHz to match Live; fall back if refused.
+  let ctx: AudioContext;
+  try {
+    ctx = new AudioContext({
+      latencyHint: audioContextLatencyHint(bufferSize, 48000),
+      sampleRate: 48000,
+    });
+  } catch {
+    ctx = new AudioContext({
+      latencyHint: audioContextLatencyHint(bufferSize, 48000),
+    });
+  }
   const graph = new SessionMixGraph(ctx);
   const pipe = new MidiPipe();
-  pipe.startAudioDrain(ctx);
+  pipe.startAudioDrain(ctx, spSize);
 
   const tracks: SessionTrackDef[] = seedTracks();
   const sources: SessionSourceRuntime[] = [];
 
   for (const def of tracks) {
-    sources.push(await bootTrack(ctx, graph, pipe, def));
+    sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));
   }
 
   const launcher = new SessionLauncher(pipe, () => tracks);
+  launcher.onStopSource = (sourceId) => {
+    const s = sources.find((x) => x.def.sourceId === sourceId);
+    try {
+      s?.engine.allOff();
+    } catch {
+      /* */
+    }
+  };
 
   let stopIngress = () => {};
   void attachWebMidiIngress(pipe, {
@@ -167,6 +221,8 @@ export async function createLiveSession(): Promise<LiveSession> {
     stopIngress = a.stop;
   });
 
+  const bufferListeners = new Set<(size: DemoShellSpBuffer) => void>();
+
   const session: LiveSession = {
     ctx,
     graph,
@@ -174,6 +230,12 @@ export async function createLiveSession(): Promise<LiveSession> {
     launcher,
     sources,
     tracks,
+    get bufferSize() {
+      return bufferSize;
+    },
+    get spBufferSize() {
+      return spSize;
+    },
     async resume() {
       if (ctx.state === 'suspended') await ctx.resume();
     },
@@ -181,7 +243,7 @@ export async function createLiveSession(): Promise<LiveSession> {
       const defs = makeRandomTracks(count);
       for (const def of defs) {
         tracks.push(def);
-        sources.push(await bootTrack(ctx, graph, pipe, def));
+        sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));
       }
       return defs;
     },
@@ -231,12 +293,45 @@ export async function createLiveSession(): Promise<LiveSession> {
         if (s.engine.setInsert) s.engine.setInsert(null);
         return;
       }
-      const attached = await attachInsert(ctx, s.engine, insertId);
+      const attached = await attachInsert(ctx, s.engine, insertId, bufferSize);
       if (attached) {
         s.insert = attached.insert;
         s.effectDef = attached.effectDef;
         s.insertValues = attached.values;
       }
+    },
+    async setBufferSize(size: number) {
+      const next = normalizeSpBuffer(size);
+      if (next === bufferSize) return;
+      bufferSize = next;
+      spSize = spBufferForNode(next);
+      saveSpBuffer(next);
+      pipe.startAudioDrain(ctx, spSize);
+      for (const s of sources) {
+        if (!s.def.insert) continue;
+        try {
+          s.insert?.stop();
+        } catch {
+          /* */
+        }
+        const attached = await attachInsert(ctx, s.engine, s.def.insert, next);
+        if (attached) {
+          s.insert = attached.insert;
+          s.effectDef = attached.effectDef;
+          s.insertValues = attached.values;
+        } else {
+          s.insert = null;
+          s.effectDef = null;
+          s.insertValues = {};
+        }
+      }
+      for (const fn of bufferListeners) fn(next);
+    },
+    onBufferSizeChange(fn) {
+      bufferListeners.add(fn);
+      return () => {
+        bufferListeners.delete(fn);
+      };
     },
     dispose() {
       launcher.stopAll();
@@ -245,6 +340,7 @@ export async function createLiveSession(): Promise<LiveSession> {
       for (const s of [...sources]) disposeTrack(pipe, graph, s);
       sources.length = 0;
       tracks.length = 0;
+      bufferListeners.clear();
       graph.dispose();
       if (ctx.state !== 'closed') void ctx.close().catch(() => {});
     },
