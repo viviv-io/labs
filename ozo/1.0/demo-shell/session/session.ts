@@ -23,7 +23,10 @@ import { SessionBufferAdapter } from './buffer-adapt';
 import { SessionMixGraph, type BusId, type ReturnId, type SendAcceptorId } from './graph';
 import { SessionLauncher, type LaunchState } from './launcher';
 import {
+  MAX_CONCURRENT_PLAYING,
+  SONG_TRACK_COUNT,
   makeRandomTracks,
+  makeScatteredTracks,
   seedTracks,
   type SessionTrackDef,
 } from './tracks';
@@ -56,6 +59,22 @@ export interface LiveSession {
   bufferAdapt: SessionBufferAdapter;
   resume(): Promise<void>;
   addRandomTracks(count: number): Promise<SessionTrackDef[]>;
+  /**
+   * Add tracks with one clip each, round-robin across scenes so no scene
+   * exceeds `maxConcurrent` (default 15). Does not clear existing strips.
+   */
+  addScatteredTracks(
+    count: number,
+    maxConcurrent?: number,
+  ): Promise<SessionTrackDef[]>;
+  /**
+   * Clear strips, build `count` (default 100) scattered tracks (≤15/scene),
+   * ready for launcher.playSong().
+   */
+  buildScatteredSong(
+    count?: number,
+    maxConcurrent?: number,
+  ): Promise<SessionTrackDef[]>;
   clearAllTracks(): void;
   setAudioTo(sourceId: string, bus: BusId): void;
   setSendTarget(sourceId: string, which: 'A' | 'B', target: SendAcceptorId): void;
@@ -278,6 +297,29 @@ export async function createLiveSession(opts?: CreateLiveSessionOpts): Promise<L
     },
     async addRandomTracks(count: number) {
       const defs = makeRandomTracks(count);
+      for (const def of defs) {
+        tracks.push(def);
+        sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));
+      }
+      return defs;
+    },
+    async addScatteredTracks(count, maxConcurrent = MAX_CONCURRENT_PLAYING) {
+      const defs = makeScatteredTracks(count, maxConcurrent);
+      for (const def of defs) {
+        tracks.push(def);
+        sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));
+      }
+      return defs;
+    },
+    async buildScatteredSong(
+      count = SONG_TRACK_COUNT,
+      maxConcurrent = MAX_CONCURRENT_PLAYING,
+    ) {
+      launcher.stopAll();
+      for (const s of [...sources]) disposeTrack(pipe, graph, s);
+      sources.length = 0;
+      tracks.length = 0;
+      const defs = makeScatteredTracks(count, maxConcurrent);
       for (const def of defs) {
         tracks.push(def);
         sources.push(await bootTrack(ctx, graph, pipe, def, bufferSize));

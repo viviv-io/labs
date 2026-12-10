@@ -15,6 +15,15 @@ export interface LaunchState {
   /** Global transport step while any clip is running. */
   step: number;
   running: boolean;
+  /** True while exclusive scene sequencer (▶ song) is advancing. */
+  songPlaying: boolean;
+  /** Active song scene index, or -1 when not in song mode. */
+  songScene: number;
+}
+
+export interface PlaySongOpts {
+  /** Bars to hold each filled scene before advancing (16ths × 4). Default 2. */
+  barsPerScene?: number;
 }
 
 type TrackLookup = () => readonly SessionTrackDef[];
@@ -29,6 +38,12 @@ export class SessionLauncher {
   private bpm = 120;
   private globalStep = 0;
   private clock: ReturnType<typeof setInterval> | null = null;
+  private songTimer: ReturnType<typeof setTimeout> | null = null;
+  private songPlaying = false;
+  private songScene = -1;
+  private songScenes: number[] = [];
+  private songCursor = 0;
+  private songBarsPerScene = 2;
   onChange: ((s: LaunchState) => void) | null = null;
   /**
    * Per-source silence (engine.allOff). Prefer this over spraying 128 noteOffs on a
@@ -46,7 +61,9 @@ export class SessionLauncher {
       playing: { ...this.playing },
       bpm: this.bpm,
       step: this.globalStep,
-      running: Object.keys(this.playing).length > 0,
+      running: Object.keys(this.playing).length > 0 || this.songPlaying,
+      songPlaying: this.songPlaying,
+      songScene: this.songScene,
     };
   }
 
@@ -91,10 +108,62 @@ export class SessionLauncher {
 
   /** Launch a whole scene row across every track that has a clip in that slot. */
   launchScene(sceneIndex: number): void {
+    this.clearSongTimer();
+    this.songPlaying = false;
+    this.songScene = -1;
     if (sceneIndex < 0 || sceneIndex >= SCENE_COUNT) return;
     for (const t of this.tracks()) {
       if (t.slots[sceneIndex]) this.launchClip(t.sourceId, sceneIndex);
     }
+  }
+
+  /**
+   * Stop everything, then launch only this scene's filled clips.
+   * Needed for song scatter: advancing scenes must not leave prior columns running
+   * (launchScene alone would stack concurrent play past the ≤15 cap).
+   */
+  launchSceneExclusive(sceneIndex: number): void {
+    if (sceneIndex < 0 || sceneIndex >= SCENE_COUNT) return;
+    for (const id of [...this.timers.keys()]) this.stopTrack(id, false);
+    for (const t of this.offTimers) clearTimeout(t);
+    this.offTimers = [];
+    for (const t of this.tracks()) {
+      if (t.slots[sceneIndex]) this.launchClip(t.sourceId, sceneIndex);
+    }
+    this.emit();
+  }
+
+  /**
+   * Play the whole Session “song”: exclusive scene advance through every column
+   * that has ≥1 clip. With scattered 100 tracks (≤15/scene), peak concurrent =
+   * max filled column.
+   */
+  playSong(opts?: PlaySongOpts): void {
+    this.clearSongTimer();
+    this.songBarsPerScene = Math.max(1, Math.min(16, opts?.barsPerScene ?? 2));
+    const fills = Array.from({ length: SCENE_COUNT }, () => 0);
+    for (const t of this.tracks()) {
+      for (let i = 0; i < SCENE_COUNT; i++) {
+        if (t.slots[i]) fills[i]! += 1;
+      }
+    }
+    this.songScenes = fills
+      .map((n, i) => (n > 0 ? i : -1))
+      .filter((i) => i >= 0);
+    if (this.songScenes.length === 0) {
+      this.songPlaying = false;
+      this.songScene = -1;
+      this.emit();
+      return;
+    }
+    this.songPlaying = true;
+    this.songCursor = 0;
+    this.advanceSongScene();
+  }
+
+  /** How many sources are actively playing right now. */
+  playingCount(): number {
+    return Object.keys(this.playing).length;
   }
 
   /** Launch several tracks' current/first filled slot at once. */
@@ -126,12 +195,42 @@ export class SessionLauncher {
   }
 
   stopAll(): void {
+    this.clearSongTimer();
+    this.songPlaying = false;
+    this.songScene = -1;
+    this.songScenes = [];
+    this.songCursor = 0;
     for (const id of [...this.timers.keys()]) this.stopTrack(id, false);
     for (const t of this.offTimers) clearTimeout(t);
     this.offTimers = [];
     this.clearClock();
     this.globalStep = 0;
     this.emit();
+  }
+
+  private advanceSongScene(): void {
+    if (!this.songPlaying) return;
+    if (this.songCursor >= this.songScenes.length) {
+      this.songPlaying = false;
+      this.songScene = -1;
+      this.stopAll();
+      return;
+    }
+    const scene = this.songScenes[this.songCursor]!;
+    this.songScene = scene;
+    this.launchSceneExclusive(scene);
+    this.songCursor += 1;
+    const stepMs = 60_000 / this.bpm / 4;
+    const holdMs = this.songBarsPerScene * 16 * stepMs;
+    this.songTimer = setTimeout(() => this.advanceSongScene(), holdMs);
+    this.emit();
+  }
+
+  private clearSongTimer(): void {
+    if (this.songTimer) {
+      clearTimeout(this.songTimer);
+      this.songTimer = null;
+    }
   }
 
   private ensureClock(): void {

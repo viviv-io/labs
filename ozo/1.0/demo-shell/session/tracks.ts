@@ -24,6 +24,10 @@ export const SESSION_ENGINES: readonly SynthEngineId[] = [
 
 export const SCENE_COUNT = 8;
 export const SLOT_COUNT = SCENE_COUNT;
+/** Soft cap for concurrent clip launch (audio soak / song scatter). */
+export const MAX_CONCURRENT_PLAYING = 15;
+/** Default size for the scattered “whole song” build. */
+export const SONG_TRACK_COUNT = 100;
 
 /** Track header colors (Ableton-ish strip accents). */
 export const TRACK_COLORS = [
@@ -195,4 +199,52 @@ export function makeRandomTrack(): SessionTrackDef {
 
 export function makeRandomTracks(count: number): SessionTrackDef[] {
   return Array.from({ length: count }, () => makeRandomTrack());
+}
+
+/** How many filled clips sit in each scene column. */
+export function sceneFillCounts(tracks: readonly SessionTrackDef[]): number[] {
+  const counts = Array.from({ length: SCENE_COUNT }, () => 0);
+  for (const t of tracks) {
+    for (let i = 0; i < SCENE_COUNT; i++) {
+      if (t.slots[i]) counts[i]! += 1;
+    }
+  }
+  return counts;
+}
+
+/** Peak simultaneous launch if every scene fired exclusive (max filled column). */
+export function maxConcurrentFromSlots(tracks: readonly SessionTrackDef[]): number {
+  return Math.max(0, ...sceneFillCounts(tracks));
+}
+
+/**
+ * One clip per track, round-robin across scenes so no column exceeds `maxConcurrent`.
+ * Capacity = SCENE_COUNT × maxConcurrent (8×15 = 120 ≥ 100).
+ */
+export function makeScatteredTracks(
+  count: number,
+  maxConcurrent: number = MAX_CONCURRENT_PLAYING,
+): SessionTrackDef[] {
+  if (count < 0) throw new Error('count must be ≥ 0');
+  if (maxConcurrent < 1) throw new Error('maxConcurrent must be ≥ 1');
+  const capacity = SCENE_COUNT * maxConcurrent;
+  if (count > capacity) {
+    throw new Error(`need ≤ ${capacity} tracks for ≤${maxConcurrent}/scene (got ${count})`);
+  }
+  const fills = Array.from({ length: SCENE_COUNT }, () => 0);
+  const out: SessionTrackDef[] = [];
+  for (let i = 0; i < count; i++) {
+    // Prefer round-robin scene, else first scene under the cap.
+    let scene = i % SCENE_COUNT;
+    if (fills[scene]! >= maxConcurrent) {
+      scene = fills.findIndex((n) => n < maxConcurrent);
+      if (scene < 0) throw new Error('scatter capacity exhausted');
+    }
+    fills[scene]! += 1;
+    const t = makeRandomTrack();
+    t.slots = Array.from({ length: SLOT_COUNT }, () => null);
+    t.slots[scene] = randomClipId(t.engineId);
+    out.push(t);
+  }
+  return out;
 }

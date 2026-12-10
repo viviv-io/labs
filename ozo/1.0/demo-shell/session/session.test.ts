@@ -10,7 +10,16 @@ import {
 } from './graph';
 import { SessionLauncher } from './launcher';
 import { midiBytesToClip } from './midi-parse';
-import { makeRandomTracks, seedTracks, SCENE_COUNT } from './tracks';
+import {
+  MAX_CONCURRENT_PLAYING,
+  SCENE_COUNT,
+  SONG_TRACK_COUNT,
+  makeRandomTracks,
+  makeScatteredTracks,
+  maxConcurrentFromSlots,
+  sceneFillCounts,
+  seedTracks,
+} from './tracks';
 
 function patchDelay(fake: FakeContext): void {
   (fake as unknown as { createDelay: (max?: number) => unknown }).createDelay = () => ({
@@ -75,6 +84,29 @@ describe('session graph schema + real sends/buses', () => {
     const batch = makeRandomTracks(10);
     expect(batch.length).toBe(10);
     expect(new Set(batch.map((t) => t.sourceId)).size).toBe(10);
+  });
+
+  test('makeScatteredTracks(100) keeps ≤15 per scene and one clip each', () => {
+    const batch = makeScatteredTracks(SONG_TRACK_COUNT, MAX_CONCURRENT_PLAYING);
+    expect(batch.length).toBe(100);
+    expect(new Set(batch.map((t) => t.sourceId)).size).toBe(100);
+    for (const t of batch) {
+      const filled = t.slots.filter((c) => c != null);
+      expect(filled.length).toBe(1);
+      expect(clipById(filled[0]!)).toBeTruthy();
+    }
+    const fills = sceneFillCounts(batch);
+    expect(fills.every((n) => n <= MAX_CONCURRENT_PLAYING)).toBe(true);
+    expect(maxConcurrentFromSlots(batch)).toBeLessThanOrEqual(MAX_CONCURRENT_PLAYING);
+    // Round-robin: 100/8 → 12 or 13 per column
+    expect(Math.min(...fills)).toBe(12);
+    expect(Math.max(...fills)).toBe(13);
+  });
+
+  test('makeScatteredTracks rejects over capacity', () => {
+    expect(() => makeScatteredTracks(SCENE_COUNT * MAX_CONCURRENT_PLAYING + 1)).toThrow(
+      /need ≤/,
+    );
   });
 
   test('launcher multi scene/track goes through MIDI pipe (no sink.noteOn)', () => {
@@ -162,6 +194,36 @@ describe('session graph schema + real sends/buses', () => {
       expect(last?.[1]).toBeCloseTo(SOURCE_STRIP_BASE_LEVEL * g, 5);
     }
     graph.dispose();
+  });
+
+  test('launchSceneExclusive + playSong never exceed scatter concurrent cap', () => {
+    const tracks = makeScatteredTracks(100, 15);
+    const pipe = new MidiPipe(8192);
+    for (const t of tracks) {
+      pipe.registerSource({
+        sourceId: t.sourceId,
+        midiChannels: [t.midiChannel],
+        noteOn() {},
+        noteOff() {},
+        clipTrigger() {},
+      });
+    }
+    const launcher = new SessionLauncher(pipe, () => tracks);
+    for (let scene = 0; scene < SCENE_COUNT; scene++) {
+      launcher.launchSceneExclusive(scene);
+      expect(launcher.playingCount()).toBeLessThanOrEqual(15);
+      expect(launcher.playingCount()).toBe(sceneFillCounts(tracks)[scene]!);
+    }
+    launcher.stopAll();
+    expect(launcher.playingCount()).toBe(0);
+
+    // playSong starts exclusive on first filled scene
+    launcher.playSong({ barsPerScene: 1 });
+    expect(launcher.state.songPlaying).toBe(true);
+    expect(launcher.state.songScene).toBe(0);
+    expect(launcher.playingCount()).toBeLessThanOrEqual(15);
+    launcher.stopAll();
+    expect(launcher.state.songPlaying).toBe(false);
   });
 
   test('stopTrack uses onStopSource instead of channel-wide noteOff flood', () => {
